@@ -1,0 +1,4 @@
+- name: vlmeval_code_sandbox
+  _target_: verl.experimental.agent_loop.vlmeval_code_agent_loop.VLMEvalCodeAgentLoop
+  max_tool_calls: 4
+  max_tool_response_length: 2048
