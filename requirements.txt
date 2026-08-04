@@ -9,7 +9,7 @@ numpy<2.0.0
 openai>=1.0.0
 pandas
 peft
-pyarrow>=19.0.0
+pyarrow>=25.0.0
 pybind11
 pylatexenc
 pre-commit
