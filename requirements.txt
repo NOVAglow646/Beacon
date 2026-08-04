@@ -16,7 +16,7 @@ pre-commit
 # Full development/training environments use Ray. Beacon's standalone inference
 # environment is installed through the Ray-free `beacon_inference` extra.
 ray[default]
-tensordict>=0.8.0,<=0.10.0,!=0.9.0
+tensordict!=0.9.0,<=0.13.0,>=0.13.0
 torchdata
 transformers
 # vLLM is installed through the optional `vllm` extra defined in setup.py.
