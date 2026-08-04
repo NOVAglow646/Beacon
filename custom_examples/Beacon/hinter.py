@@ -35,7 +35,7 @@ from custom_examples.Beacon.gemini_client import (
 from custom_examples.Beacon.hint_cache import HintCache
 from custom_examples.Beacon.prompts.system_prompt import SYSTEM_PROMPT_MUST_CODE
 from custom_examples.Beacon.reward import compute_score
-from verl.experimental.agent_loop.vlmeval_code_agent_loop import (
+from custom_examples.Beacon.vlmeval_code_runtime import (
     RuntimeImageRegistry,
     SandboxSessionExecutor,
     _coerce_runtime_images,

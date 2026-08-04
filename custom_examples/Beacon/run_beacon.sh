@@ -2,7 +2,7 @@
 export REPO_ROOT="${REPO_ROOT:-/path/to/verl-SAGE}"
 cd "$REPO_ROOT"
 # Conda environment containing the verl and Beacon dependencies.
-conda activate "${CONDA_ENV:-YOUR_CONDA_ENV}"
+conda activate "${CONDA_ENV:-beacon_train}"
 unset PYTORCH_CUDA_ALLOC_CONF
 unset ATTN_IMPLEMENTATION
 export NCCL_DEBUG=INFO
@@ -85,12 +85,9 @@ export MAX_CRITIC_CKPT_TO_KEEP="${MAX_CRITIC_CKPT_TO_KEEP:-1}"
 export BEACON_MAX_NUM_GEN_BATCHES="${BEACON_MAX_NUM_GEN_BATCHES:-30}"
 export BEACON_DEBUG="${BEACON_DEBUG:-1}"
 export DATA_SOURCE="${DATA_SOURCE:-Vero_stem}"
-# Per-dataset sample-ID files; __DATASET_NAME__ is replaced at runtime.
-export DATASET_ID_FILE_TEMPLATE="${DATASET_ID_FILE_TEMPLATE:-/path/to/dataset-id-files/__DATASET_NAME__/ids.txt}"
-# Additional Vero_stem sample IDs used by this recipe.
-export VERO_STEM_ADDITIONAL_ID_FILE="${VERO_STEM_ADDITIONAL_ID_FILE:-/path/to/dataset-id-files/Vero_stem/additional_ids.txt}"
 export QWEN_AGENT_CACHE_FILTERED="${QWEN_AGENT_CACHE_FILTERED:-1}"
-# Writable cache for filtered dataset records.
+# Stores converted and length-filtered QwenAgentDataset records. Reusing this
+# directory avoids repeating dataset preprocessing; it is safe to delete and rebuild.
 export DATASET_CACHE_DIR="${DATASET_CACHE_DIR:-/path/to/qwen-agent-cache}"
 export ATTN_IMPLEMENTATION=flash_attention_2
 export VERL_DEBUG_VISION_INFO="${VERL_DEBUG_VISION_INFO:-0}"
@@ -100,8 +97,15 @@ export VERL_DEBUG_VISION_DATASET_MAX_LOGS="${VERL_DEBUG_VISION_DATASET_MAX_LOGS:
 export VERL_DEBUG_AGENT_LOOP_STAGE="${VERL_DEBUG_AGENT_LOOP_STAGE:-0}"
 export VERL_DEBUG_AGENT_LOOP_STAGE_MAX_LOGS="${VERL_DEBUG_AGENT_LOOP_STAGE_MAX_LOGS:-512}"
 export VERL_DEBUG_TOOL_PREVIEW_MAX_CHARS="${VERL_DEBUG_TOOL_PREVIEW_MAX_CHARS:-20000}"
+# Local executor for model-generated Python. `process` keeps notebook state in
+# a child process per trajectory; timeout is applied to each individual tool call.
 export VERL_SANDBOX_EXEC_TIMEOUT="${VERL_SANDBOX_EXEC_TIMEOUT:-60}"
 export VERL_SANDBOX_EXEC_MODE="${VERL_SANDBOX_EXEC_MODE:-process}"
+export VERL_SANDBOX_MP_CONTEXT="${VERL_SANDBOX_MP_CONTEXT:-fork}"
+# Seconds to wait after terminating a timed-out worker before force-killing it.
+export VERL_SANDBOX_KILL_GRACE_SECONDS="${VERL_SANDBOX_KILL_GRACE_SECONDS:-2}"
+# Writable working directory for files created by sandboxed Python.
+export VERL_SANDBOX_OUTPUT_DIR="${VERL_SANDBOX_OUTPUT_DIR:-sandbox_outputs}"
 export VERL_AGENT_GENERATE_TIMEOUT="${VERL_AGENT_GENERATE_TIMEOUT:-1200}" # max time for a single assistant generation turn, including vllm receiving, prefill, decode, return TokenOutput. It doesn't include tool execution time.
 export VERL_AGENT_ABORT_TIMEOUT="${VERL_AGENT_ABORT_TIMEOUT:-30}"
 export VERL_AGENT_TRAJECTORY_TIMEOUT="${VERL_AGENT_TRAJECTORY_TIMEOUT:-1200}"
@@ -132,7 +136,8 @@ export ACC_REWARD_VERSION="${ACC_REWARD_VERSION:-acc_reward_v2}"
 export HINT_CACHE="${HINT_CACHE:-1}"
 export BEACON_HINTER_CACHE_ENABLE="${BEACON_HINTER_CACHE_ENABLE:-$HINT_CACHE}"
 export BEACON_HINTER_PROMPT_VERSION="${BEACON_HINTER_PROMPT_VERSION:-structured_hint_v2}"
-# Writable cache for generated hints.
+# Stores successful Gemini-generated hints in JSONL form. Keep this directory
+# persistent (and shared across nodes when possible) to avoid repeated API calls.
 export BEACON_HINTER_CACHE_DIR="${BEACON_HINTER_CACHE_DIR:-/path/to/hint-cache}"
 mkdir -p "$BEACON_HINTER_CACHE_DIR"
 export BEACON_HINTER_CACHE_PATH="${BEACON_HINTER_CACHE_PATH:-$BEACON_HINTER_CACHE_DIR/${DATA_SOURCE}_${HINT_MODE}_${BEACON_HINTER_EXTRACT_MODE}_${ACC_REWARD_VERSION}.jsonl}"
@@ -146,8 +151,12 @@ export VERL_DEBUG_TRAIN_UPDATE_MAX_PARAMS="${VERL_DEBUG_TRAIN_UPDATE_MAX_PARAMS:
 if [ -z "${WANDB_API_KEY:-}" ] && [ -z "${WANDB_MODE:-}" ]; then
   export WANDB_MODE=offline
 fi
-# Base model or checkpoint to train from.
-export MODEL_PATH="${MODEL_PATH:-/path/to/model/checkpoint}"
+# Input weights used to initialize the actor, reference model, and SGLang rollout.
+# Point this at a Hugging Face-format base model or an exported training model,
+# for example /path/to/Qwen3-VL-8B-Instruct or
+# /path/to/checkpoints/global_step_80/huggingface. This is an input path; new
+# checkpoints are written under WORK_DIR instead.
+export MODEL_PATH="${MODEL_PATH:-/path/to/base-or-exported-huggingface-model}"
 if [ -d "$MODEL_PATH/huggingface" ]; then
   export TOKENIZER_PATH="${TOKENIZER_PATH:-$MODEL_PATH/huggingface}"
   export HF_CONFIG_PATH="${HF_CONFIG_PATH:-$MODEL_PATH/huggingface}"
@@ -164,7 +173,10 @@ ENABLE_GRADIENT_CHECKPOINTING_TAG="${ENABLE_GRADIENT_CHECKPOINTING:0:1}"
 ACTOR_FREEZE_VISION_TOWER_TAG="${ACTOR_FREEZE_VISION_TOWER:0:1}"
 HINT_SUBGOALS_TAG="${BEACON_HINTER_EXTRACT_SUBGOALS:0:1}"
 RUN_NAME="${RUN_NAME:-${RUN_ALGO_TAG}-c${CLIP_RATIO_LOW}_${CLIP_RATIO_HIGH}-lr${LR}-tb${TRAIN_BATCH_SIZE}-rn${ROLLOUT_N}-tp${ROLLOUT_TP}-ml${MAX_MODEL_LEN}-rtok${ROLLOUT_LOGPROB_TOKEN_BUDGET_PER_GPU}-fw${BEACON_FORMAT_WEIGHT}-adw${BEACON_ADAPTIVE_WEIGHT}-fm${FILTER_MODE}-hm${HINT_MODE}-g${BEACON_MAX_NUM_GEN_BATCHES}-${ACC_REWARD_VERSION}}"
-# Writable output directory for logs and checkpoints.
+# Writable output root for this training run. Checkpoints and the resume tracker
+# are stored in $WORK_DIR/checkpoints. Because verl defaults to resume_mode=auto,
+# reusing a WORK_DIR that already contains checkpoints resumes its latest step;
+# choose a new/empty directory when starting a separate run.
 export WORK_DIR="${WORK_DIR:-/path/to/training-output/$VERSION/$RUN_NAME}"
 export RUNTIME_TRACE_SAVE="${RUNTIME_TRACE_SAVE:-0}"
 export RUNTIME_TRACE_ROOT="${RUNTIME_TRACE_ROOT:-runtime_results/$RUN_NAME}"
@@ -200,8 +212,6 @@ python3 -m verl.trainer.main_ppo \
   data.return_raw_chat=True \
   data.return_multi_modal_inputs=False \
   data.seed=42 \
-  +data.qwen_agent_spec_ids_template="'$DATASET_ID_FILE_TEMPLATE'" \
-  +data.qwen_agent_additional_spec_ids_by_dataset.Vero_stem="'$VERO_STEM_ADDITIONAL_ID_FILE'" \
   +data.qwen_agent_cache_filtered="$QWEN_AGENT_CACHE_FILTERED" \
   +data.qwen_agent_cache_dir="$DATASET_CACHE_DIR" \
   data.image_key=images \
@@ -294,6 +304,9 @@ python3 -m verl.trainer.main_ppo \
   +ray_kwargs.ray_init.runtime_env.env_vars.TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC="'$TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC'" \
   +ray_kwargs.ray_init.runtime_env.env_vars.VERL_SANDBOX_EXEC_TIMEOUT="'$VERL_SANDBOX_EXEC_TIMEOUT'" \
   +ray_kwargs.ray_init.runtime_env.env_vars.VERL_SANDBOX_EXEC_MODE="$VERL_SANDBOX_EXEC_MODE" \
+  +ray_kwargs.ray_init.runtime_env.env_vars.VERL_SANDBOX_MP_CONTEXT="$VERL_SANDBOX_MP_CONTEXT" \
+  +ray_kwargs.ray_init.runtime_env.env_vars.VERL_SANDBOX_KILL_GRACE_SECONDS="'$VERL_SANDBOX_KILL_GRACE_SECONDS'" \
+  +ray_kwargs.ray_init.runtime_env.env_vars.VERL_SANDBOX_OUTPUT_DIR="'$VERL_SANDBOX_OUTPUT_DIR'" \
   +ray_kwargs.ray_init.runtime_env.env_vars.VERL_AGENT_GENERATE_TIMEOUT="'$VERL_AGENT_GENERATE_TIMEOUT'" \
   +ray_kwargs.ray_init.runtime_env.env_vars.VERL_AGENT_ABORT_TIMEOUT="'$VERL_AGENT_ABORT_TIMEOUT'" \
   +ray_kwargs.ray_init.runtime_env.env_vars.VERL_AGENT_TRAJECTORY_TIMEOUT="'$VERL_AGENT_TRAJECTORY_TIMEOUT'" \

@@ -135,6 +135,11 @@ outputs
 *.jpg
 *.jpeg
 *.png
+!/teaser.png
+!/takeaway.png
+!/inference_example/questions/example1.png
+# Persisted qN/gN images produced by the standalone inference example.
+/inference_example/output_images/
 sandbox_outputs/
 custom_examples/debug_log/
 custom_examples/Beacon/supp/
